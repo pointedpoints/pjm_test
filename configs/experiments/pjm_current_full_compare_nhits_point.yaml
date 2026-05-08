@@ -1,0 +1,133 @@
+# NHITS point-forecast config, fully aligned with TFT/TiDE fast_compare
+#   - Same data source, processed_data_dir, backtest split
+#   - Same feature set (no weather, no derived, no spike_score)
+#   - target_transform: asinh_q95, exog_scaler: zscore (same as TFT/TiDE compare)
+#   - Loss: MAE → single point forecast output
+#   - Single seed, no ensemble (matching TFT/TiDE compare style)
+#   - Architecture: 3-stack, identical to original NHITS full compare
+#   - Early stop / val_check relaxed for compare-style max_steps
+#
+project:
+  name: pjm_current_full_compare_nhits_point
+  random_seeds:
+    - 7
+  benchmark_seed: 7
+  directories:
+    # Same data path as tide_tft_fast_compare
+    raw_data_dir: ../data/raw
+    processed_data_dir: ../data/processed_tft_full_fast
+    artifact_dir: ../artifacts_experiments/full_compare_nhits_point
+    hyperparameter_dir: ../artifacts_experiments/full_compare_nhits_point/hyperparameters
+    prediction_dir: ../artifacts_experiments/full_compare_nhits_point/predictions
+    metrics_dir: ../artifacts_experiments/full_compare_nhits_point/metrics
+    plots_dir: ../artifacts_experiments/full_compare_nhits_point/plots
+    report_dir: ../artifacts_experiments/full_compare_nhits_point/report
+
+dataset:
+  dataset_name: PJM
+  unique_id: PJM_COMED
+  source_url: https://zenodo.org/records/4624805/files/PJM.csv
+  source_filename: PJM.csv
+  timestamp_col: Date
+  price_col: Zonal COMED price
+  exogenous_columns:
+    system_load_forecast: System load forecast
+    zonal_load_forecast: Zonal COMED load foecast
+
+features:
+  target_col: y
+  # Exactly the same feature set as tide_tft_fast_compare
+  future_exog:
+    - system_load_forecast
+    - zonal_load_forecast
+  price_lags:
+    - 24
+    - 168
+  load_lags:
+    - 24
+    - 168
+  cyclical:
+    hour: 24
+    day_of_week: 7
+    day_of_year: 366
+    month: 12
+  holiday_country: US
+  scaler:
+    enabled: true
+    strategy_candidates:
+      - none
+      - standard
+      - robust
+
+backtest:
+  # Same split parameters as tide_tft_fast_compare
+  horizon: 24
+  freq: h
+  years_test: 2
+  validation_days: 182
+  rolling_window_days: 728
+  retrain_weekday: 0
+  retrain_weekday_name: MON
+  seasonal_naive_lag_hours: 168
+  benchmark_models:
+    - nhits_point_compare
+
+models:
+  nhits_point_compare:
+    type: nhits
+    h: 24
+    freq: h
+    input_size: 168
+    max_steps: 500
+    learning_rate: 0.001
+    batch_size: 256
+    dropout_prob_theta: 0.05
+    scaler_type: identity
+    target_transform: asinh_q95
+    exog_scaler: zscore
+    # Point forecast: MAE loss → single y_pred output, no quantiles
+    loss_name: mae
+    early_stop_patience_steps: 5
+    val_check_steps: 100
+    validation_size: 168
+    windows_batch_size: 1024
+    # Single member, no ensemble (matching TFT/TiDE compare)
+    ensemble_members: []
+    stack_types:
+      - identity
+      - identity
+      - identity
+    mlp_units:
+      - - 512
+        - 512
+      - - 512
+        - 512
+      - - 512
+        - 512
+    n_blocks:
+      - 1
+      - 1
+      - 1
+    n_pool_kernel_size:
+      - 2
+      - 2
+      - 1
+    n_freq_downsample:
+      - 4
+      - 2
+      - 1
+
+tuning:
+  model_name: nhits_point_compare
+  n_trials: 1
+  metric: mae
+  search_space:
+    input_size:
+      - 168
+
+report:
+  primary_metric: mae
+  auxiliary_metrics:
+    - rmse
+    - smape
+  include_high_volatility_week: false
