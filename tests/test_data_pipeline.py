@@ -44,6 +44,10 @@ def _build_panel(start: str, hours: int = 24 * 7) -> pd.DataFrame:
                 "weather_wind_speed_mean": 5.0,
                 "weather_cloud_cover_mean": 25.0,
                 "weather_precip_area_fraction": 0.0,
+                "ng_spot_hh_prior": 2.5,
+                "ng_fut_close_prior": 2.5,
+                "ng_fut_close_ret_5d": 0.0,
+                "ng_fut_close_vol_20d": 0.0,
             }
         )
     return pd.DataFrame(rows)
@@ -142,6 +146,10 @@ def test_current_processed_nhits_exogenous_contract_uses_minimal_hist_signals_an
         "heating_degree_18",
         "cooling_degree_22",
         "load_cooling_pressure",
+        "ng_spot_hh_prior",
+        "ng_fut_close_prior",
+        "ng_fut_close_ret_5d",
+        "ng_fut_close_vol_20d",
     ]
 
 

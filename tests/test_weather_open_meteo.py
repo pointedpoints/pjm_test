@@ -56,3 +56,18 @@ def test_build_open_meteo_weather_frame_aggregates_cloud_and_precipitation(tmp_p
     assert weather_df.loc[weather_df["ds"].dt.hour < 12, "weather_precip_area_fraction"].eq(0.0).all()
     assert weather_df.loc[weather_df["ds"].dt.hour >= 12, "weather_precip_area_fraction"].eq(1.0).all()
     assert weather_df["weather_temp_spread"].gt(0.0).all()
+
+
+def test_build_open_meteo_weather_frame_accepts_equivalent_datetime_index_types(tmp_path: Path) -> None:
+    config = load_config(_write_weather_config(tmp_path))
+    ds_index = pd.Series(pd.date_range("2024-01-01 00:00:00", periods=24, freq="h"), dtype=object)
+
+    weather_df = build_open_meteo_weather_frame(
+        config,
+        ds_index,
+        tmp_path / "raw",
+        request_fn=_request_fn,
+    )
+
+    assert len(weather_df) == 24
+    assert pd.DatetimeIndex(weather_df["ds"]).equals(pd.date_range("2024-01-01 00:00:00", periods=24, freq="h"))

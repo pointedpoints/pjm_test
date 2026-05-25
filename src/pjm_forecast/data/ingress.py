@@ -12,6 +12,7 @@ from pjm_forecast.prepared_data import FeatureSchema, PreparedDataset
 from pjm_forecast.weather import build_open_meteo_weather_frame
 
 from .epftoolbox import download_dataset_if_needed
+from .fuel import build_fuel_feature_frame
 from .official_weather_ready import build_official_weather_ready_prepared_dataset
 from .pjm_official import build_official_prepared_dataset
 
@@ -27,21 +28,39 @@ def prepare_dataset(
     raw_dir: Path,
     *,
     weather_builder: Callable[[ProjectConfig, pd.Series | pd.Index, Path], pd.DataFrame] = build_open_meteo_weather_frame,
+    fuel_builder: Callable[[ProjectConfig, pd.Series | pd.Index, Path], pd.DataFrame] = build_fuel_feature_frame,
 ) -> PreparedDataResult:
-    source_config = config.without_weather_feature_contracts() if config.weather_enabled else config
+    source_config = config.without_weather_feature_contracts() if (config.weather_enabled or config.fuel_enabled) else config
     prepared = _prepare_base_dataset(source_config, raw_dir)
 
-    if not config.weather_enabled:
+    panel_df = prepared.panel_df.copy()
+    weather_df: pd.DataFrame | None = None
+
+    if not config.weather_enabled and not config.fuel_enabled:
         return PreparedDataResult(prepared=prepared, weather_df=None)
 
-    weather_df = _normalize_weather_frame(
-        weather_builder(config, prepared.panel_df["ds"], raw_dir),
-        expected_ds=prepared.panel_df["ds"],
-        output_columns=config.weather_output_columns(),
-    )
-    enriched_panel = prepared.panel_df.merge(weather_df, on="ds", how="left")
-    enriched_panel = _fill_load_forecast_nan_with_weather(enriched_panel, weather_df)
-    enriched = PreparedDataset.from_panel_frame(config, enriched_panel, schema=FeatureSchema(config))
+    if config.weather_enabled:
+        weather_df = _normalize_weather_frame(
+            weather_builder(config, panel_df["ds"], raw_dir),
+            expected_ds=panel_df["ds"],
+            output_columns=config.weather_output_columns(),
+        )
+        panel_df = panel_df.merge(weather_df, on="ds", how="left")
+        panel_df = _fill_load_forecast_nan_with_weather(panel_df, weather_df)
+
+    if config.fuel_enabled:
+        fuel_df = _normalize_fuel_frame(
+            fuel_builder(config, panel_df["ds"], raw_dir),
+            expected_ds=panel_df["ds"],
+            output_columns=config.fuel_output_columns(),
+            allow_initial_missing=bool(config.fuel.get("drop_initial_missing", False)),
+        )
+        if bool(config.fuel.get("drop_initial_missing", False)):
+            fuel_df = _drop_initial_missing_fuel_rows(fuel_df, output_columns=config.fuel_output_columns())
+            panel_df = panel_df.loc[panel_df["ds"].isin(fuel_df["ds"])].reset_index(drop=True)
+        panel_df = panel_df.merge(fuel_df, on="ds", how="left")
+
+    enriched = PreparedDataset.from_panel_frame(config, panel_df, schema=FeatureSchema(config))
     return PreparedDataResult(prepared=enriched, weather_df=weather_df)
 
 
@@ -80,6 +99,45 @@ def _normalize_weather_frame(
     if len(actual_index) != len(expected_index) or not actual_index.equals(expected_index):
         raise ValueError("Weather frame ds timestamps must align exactly to the base hourly panel.")
     return normalized
+
+
+def _normalize_fuel_frame(
+    fuel_df: pd.DataFrame,
+    *,
+    expected_ds: pd.Series | pd.Index,
+    output_columns: list[str],
+    allow_initial_missing: bool = False,
+) -> pd.DataFrame:
+    required_columns = ["ds", *output_columns]
+    missing_columns = [column for column in required_columns if column not in fuel_df.columns]
+    if missing_columns:
+        raise ValueError(f"Fuel frame is missing required columns: {missing_columns}")
+
+    normalized = fuel_df.loc[:, required_columns].copy()
+    normalized["ds"] = pd.to_datetime(normalized["ds"], utc=False)
+    if normalized["ds"].duplicated().any():
+        raise ValueError("Fuel frame contains duplicate ds timestamps.")
+    if not allow_initial_missing and normalized[required_columns].isna().any().any():
+        missing = normalized[required_columns].isna().sum()
+        raise ValueError(f"Fuel frame contains missing values: {missing[missing > 0].to_dict()}")
+
+    expected_index = pd.Index(pd.to_datetime(expected_ds, utc=False))
+    actual_index = pd.Index(normalized["ds"])
+    if len(actual_index) != len(expected_index) or not actual_index.equals(expected_index):
+        raise ValueError("Fuel frame ds timestamps must align exactly to the base hourly panel.")
+    return normalized
+
+
+def _drop_initial_missing_fuel_rows(fuel_df: pd.DataFrame, *, output_columns: list[str]) -> pd.DataFrame:
+    complete_mask = ~fuel_df[output_columns].isna().any(axis=1)
+    if not complete_mask.any():
+        raise ValueError("Fuel frame contains no complete rows after strict prior-day alignment.")
+    first_complete_position = int(complete_mask.to_numpy().argmax())
+    trimmed = fuel_df.iloc[first_complete_position:].copy()
+    if trimmed[output_columns].isna().any().any():
+        missing = trimmed[output_columns].isna().sum()
+        raise ValueError(f"Fuel frame contains non-initial missing values: {missing[missing > 0].to_dict()}")
+    return trimmed.reset_index(drop=True)
 
 
 def _fill_load_forecast_nan_with_weather(

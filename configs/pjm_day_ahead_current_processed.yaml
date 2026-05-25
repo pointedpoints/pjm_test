@@ -38,6 +38,10 @@ features:
     - "heating_degree_18"
     - "cooling_degree_22"
     - "load_cooling_pressure"
+    - "ng_spot_hh_prior"
+    - "ng_fut_close_prior"
+    - "ng_fut_close_ret_5d"
+    - "ng_fut_close_vol_20d"
   price_lags: [24]
   lag_sources:
     - "zonal_load_forecast"
@@ -123,6 +127,25 @@ weather:
       latitude: 41.525
       longitude: -87.635
       weight: 0.12
+
+fuel:
+  enabled: true
+  source_path: "data/raw/fuel/natural_gas_spot_futures_aligned_daily.csv"
+  date_col: "date"
+  columns:
+    ng_spot_hh_prior: "henry_hub_spot_ffill"
+    ng_fut_close_prior: "ng_fut_close_ffill"
+  derived_features:
+    - kind: "pct_change"
+      source: "ng_fut_close_ffill"
+      periods: 5
+      name: "ng_fut_close_ret_5d"
+    - kind: "rolling_std_pct_change"
+      source: "ng_fut_close_ffill"
+      periods: 1
+      window: 20
+      min_periods: 5
+      name: "ng_fut_close_vol_20d"
 
 backtest:
   horizon: 24

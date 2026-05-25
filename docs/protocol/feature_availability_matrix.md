@@ -17,6 +17,10 @@ experiments comparable.
 | `load_cooling_pressure` | derived future-known | yes | low | `futr_exog` or `spike_score` | zscore |
 | `load_heating_pressure` | derived future-known | yes | low | experiment candidate | zscore |
 | `zonal_load_forecast_delta_24` | derived future-known | yes | low | experiment candidate | zscore |
+| `ng_spot_hh_prior` | prior-known daily fuel price | yes | low if strictly prior day | experiment candidate `futr_exog` | zscore |
+| `ng_fut_close_prior` | prior-known daily fuel futures close | yes | low if strictly prior day | experiment candidate `futr_exog` | zscore |
+| `ng_fut_close_ret_5d` | derived prior-known fuel momentum | yes | low if source is strictly prior day | experiment candidate `futr_exog` | zscore |
+| `ng_fut_close_vol_20d` | derived prior-known fuel volatility | yes | low if source is strictly prior day | experiment candidate `futr_exog` | zscore |
 | `future_price_lag_168` | horizon-aligned historical lag | yes | low | experiment candidate `futr_exog` | target-like price transform |
 | `future_price_lag_336` | horizon-aligned historical lag | yes | low | experiment candidate `futr_exog` | target-like price transform |
 | `price_lag_24` | history-window lag | boundary | medium | documented experiment or hist input | target-like price transform |
@@ -28,6 +32,7 @@ experiments comparable.
 | Horizon realized LMP | ground truth | no | high | forbidden | forbidden |
 | Horizon realized energy | ground truth | no | high | forbidden | forbidden |
 | Horizon realized congestion/loss | ground truth | no | high | forbidden | forbidden |
+| Forecast-day fuel close/settlement | same-day market close | no | high | forbidden for pre-day issue | forbidden |
 
 ## Promotion Rule
 

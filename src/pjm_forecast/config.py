@@ -68,6 +68,10 @@ class ProjectConfig:
         return self.raw.get("weather", {})
 
     @property
+    def fuel(self) -> dict[str, Any]:
+        return self.raw.get("fuel", {})
+
+    @property
     def target_column(self) -> str:
         return str(self.features.get("target_col", "y"))
 
@@ -91,13 +95,25 @@ class ProjectConfig:
     def weather_enabled(self) -> bool:
         return bool(self.weather.get("enabled", False))
 
+    @property
+    def fuel_enabled(self) -> bool:
+        return bool(self.fuel.get("enabled", False))
+
     def weather_output_columns(self) -> list[str]:
         return [str(value) for value in self.weather.get("output_columns", [])]
 
+    def fuel_output_columns(self) -> list[str]:
+        fuel_cfg = self.fuel
+        if not fuel_cfg:
+            return []
+        columns = [str(column) for column in fuel_cfg.get("columns", {}).keys()]
+        columns.extend(str(item["name"]) for item in fuel_cfg.get("derived_features", []) or [])
+        return columns
+
     def without_weather_feature_contracts(self) -> "ProjectConfig":
         raw_copy = yaml.safe_load(yaml.safe_dump(self.raw, sort_keys=False))
-        weather_columns = set(self.weather_output_columns())
-        removed_derived_names = set(weather_columns)
+        external_columns = set(self.weather_output_columns()) | set(self.fuel_output_columns())
+        removed_derived_names = set(external_columns)
 
         def _derived_dependencies(item: dict[str, Any]) -> set[str]:
             kind = str(item["kind"])
@@ -115,7 +131,7 @@ class ProjectConfig:
                 return {str(item.get("source", self.target_column))}
             if kind == "future_known_lag":
                 return {str(item.get("source", self.target_column))}
-            if kind == "spike_score":
+            if kind in {"spike_score", "spike_score_v2"}:
                 return {str(input_item["source"]) for input_item in item.get("inputs", [])}
             return set()
 
@@ -136,17 +152,17 @@ class ProjectConfig:
 
         raw_copy["features"]["future_exog"] = [
             column for column in raw_copy["features"].get("future_exog", [])
-            if str(column) not in weather_columns and str(column) not in removed_derived_names
+            if str(column) not in external_columns and str(column) not in removed_derived_names
         ]
         if "lag_sources" in raw_copy["features"]:
             raw_copy["features"]["lag_sources"] = [
                 column for column in raw_copy["features"]["lag_sources"]
-                if str(column) not in weather_columns and str(column) not in removed_derived_names
+                if str(column) not in external_columns and str(column) not in removed_derived_names
             ]
         if "derived_ramps" in raw_copy["features"]:
             raw_copy["features"]["derived_ramps"] = [
                 item for item in raw_copy["features"]["derived_ramps"]
-                if str(item["source"]) not in weather_columns
+                if str(item["source"]) not in external_columns
             ]
         if "derived_features" in raw_copy["features"]:
             raw_copy["features"]["derived_features"] = [
@@ -155,6 +171,8 @@ class ProjectConfig:
             ]
         raw_copy["weather"] = dict(raw_copy.get("weather", {}))
         raw_copy["weather"]["enabled"] = False
+        raw_copy["fuel"] = dict(raw_copy.get("fuel", {}))
+        raw_copy["fuel"]["enabled"] = False
         return ProjectConfig(raw=raw_copy, path=self.path)
 
     def scaler_candidates(self) -> list[str]:
@@ -287,6 +305,8 @@ class ProjectConfig:
         self.validate_derived_feature_contracts()
         if self.weather_enabled:
             self.validate_weather_contracts()
+        if self.fuel_enabled:
+            self.validate_fuel_contracts()
         self.validate_quantile_postprocess_contracts()
         self.validate_scenario_evaluation_contracts()
         for model_name, model_cfg in self.models.items():
@@ -300,6 +320,7 @@ class ProjectConfig:
             *self.features.get("lag_sources", []),
             *self.dataset.get("exogenous_columns", {}).keys(),
             *self.weather_output_columns(),
+            *self.fuel_output_columns(),
             *["is_weekend", "is_holiday"],
             *[f"{col}_sin" for col in self.features.get("cyclical", {})],
             *[f"{col}_cos" for col in self.features.get("cyclical", {})],
@@ -430,6 +451,62 @@ class ProjectConfig:
             raise ValueError(
                 "weather.output_columns must cover all weather future_exog columns and derived weather dependencies; "
                 f"missing: {missing_outputs}"
+            )
+
+    def validate_fuel_contracts(self) -> None:
+        fuel_cfg = self.fuel
+        if not str(fuel_cfg.get("source_path", "")).strip():
+            raise ValueError("fuel.enabled=true requires fuel.source_path.")
+        date_col = str(fuel_cfg.get("date_col", "date"))
+        if not date_col:
+            raise ValueError("fuel.date_col must be non-empty.")
+        columns = fuel_cfg.get("columns", {})
+        if not isinstance(columns, dict) or not columns:
+            raise ValueError("fuel.enabled=true requires fuel.columns.")
+
+        output_columns: set[str] = set()
+        raw_to_output: dict[str, str] = {}
+        for output_name, raw_name in columns.items():
+            output = str(output_name)
+            raw = str(raw_name)
+            if not output or not raw:
+                raise ValueError("fuel.columns entries require non-empty output and raw column names.")
+            output_columns.add(output)
+            raw_to_output[raw] = output
+
+        available = set(output_columns)
+        for item in fuel_cfg.get("derived_features", []) or []:
+            kind = str(item.get("kind", ""))
+            name = str(item.get("name", ""))
+            if not name:
+                raise ValueError("fuel.derived_features entries require a non-empty name.")
+            source = raw_to_output.get(str(item.get("source", "")), str(item.get("source", "")))
+            if source not in available:
+                raise ValueError(f"fuel.derived_features source {source!r} is unavailable for {name!r}.")
+            if kind in {"pct_change", "difference"}:
+                periods = int(item.get("periods", 1))
+                if periods <= 0:
+                    raise ValueError(f"fuel.derived_features periods must be positive for {name!r}.")
+            elif kind == "rolling_std_pct_change":
+                periods = int(item.get("periods", 1))
+                window = int(item.get("window", 20))
+                min_periods = int(item.get("min_periods", min(window, 5)))
+                if periods <= 0 or window <= 0 or min_periods <= 0:
+                    raise ValueError(f"fuel.derived_features rolling parameters must be positive for {name!r}.")
+            else:
+                raise ValueError(f"Unsupported fuel.derived_features kind={kind!r}.")
+            available.add(name)
+
+        required_fuel_outputs = {
+            str(column)
+            for column in self.features.get("future_exog", [])
+            if str(column).startswith("ng_")
+        }
+        missing_outputs = [column for column in required_fuel_outputs if column not in available]
+        if missing_outputs:
+            raise ValueError(
+                "fuel.columns or fuel.derived_features must provide configured fuel future_exog: "
+                f"{missing_outputs}"
             )
 
     def validate_quantile_postprocess_contracts(self) -> None:

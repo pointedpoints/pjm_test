@@ -407,7 +407,7 @@ def write_report(
         "",
         "## Test Metrics",
         "",
-        test_metrics.to_markdown(index=False),
+        frame_to_markdown(test_metrics),
         "",
         "## Guardrails",
         "",
@@ -417,6 +417,27 @@ def write_report(
         "- No training, retrieval, CQR, bidding proxy, or main pipeline integration is performed.",
     ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def frame_to_markdown(frame: pd.DataFrame) -> str:
+    if frame.empty:
+        return "_No rows._"
+    columns = [str(column) for column in frame.columns]
+    rows = []
+    for row in frame.itertuples(index=False, name=None):
+        rows.append([markdown_cell(value) for value in row])
+    header = "| " + " | ".join(columns) + " |"
+    separator = "| " + " | ".join(["---"] * len(columns)) + " |"
+    body = ["| " + " | ".join(row) + " |" for row in rows]
+    return "\n".join([header, separator, *body])
+
+
+def markdown_cell(value: object) -> str:
+    if pd.isna(value):
+        return ""
+    if isinstance(value, float):
+        return f"{value:.6g}"
+    return str(value).replace("|", "\\|")
 
 
 def run(phase1_dir: Path, output_dir: Path, *, residual_quantile_grid: tuple[float, ...] | None = None,

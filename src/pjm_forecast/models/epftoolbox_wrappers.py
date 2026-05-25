@@ -7,7 +7,6 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from hyperopt.exceptions import AllTrialsFailed
 
 from pjm_forecast.prepared_data import EPF_ALIAS_MAP
 
@@ -150,6 +149,14 @@ def ensure_dnn_hyperparameters(
     if not trials_path.exists():
         raise FileNotFoundError(f"DNN hyperparameter search did not create expected trials file: {trials_path}")
     return trials_path
+
+
+def _dnn_fallback_exceptions() -> tuple[type[Exception], ...]:
+    try:
+        from hyperopt.exceptions import AllTrialsFailed  # type: ignore
+    except ImportError:
+        return (FileNotFoundError, ValueError)
+    return (FileNotFoundError, AllTrialsFailed, ValueError)
 
 
 def _default_dnn_hyperparameters(n_exogenous_inputs: int, nlayers: int) -> dict[str, Any]:
@@ -355,7 +362,7 @@ class DNNModel(ForecastModel):
                 data_augmentation=int(self.data_augmentation),
                 calibration_window=self.calibration_window_years,
             )
-        except (FileNotFoundError, AllTrialsFailed, ValueError) as exc:
+        except _dnn_fallback_exceptions() as exc:
             self.used_fallback_hyperparameters = True
             self._model = _build_fallback_dnn(
                 experiment_id=self.experiment_id,

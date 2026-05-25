@@ -91,8 +91,30 @@ def _load_or_fetch_point_frame(
         frame = _fetch_point_frame(point=point, expected_ds=expected_ds, weather_cfg=weather_cfg, request_fn=request_fn)
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         frame.to_parquet(cache_path, index=False)
-    _validate_point_frame(frame, expected_ds=expected_ds, point_name=point.name)
-    return frame
+    normalized = _normalize_point_frame(frame, expected_ds=expected_ds, point_name=point.name)
+    _validate_point_frame(normalized, expected_ds=expected_ds, point_name=point.name)
+    return normalized
+
+
+def _normalize_point_frame(
+    frame: pd.DataFrame,
+    *,
+    expected_ds: pd.DatetimeIndex,
+    point_name: str,
+) -> pd.DataFrame:
+    normalized = frame.copy()
+    normalized["ds"] = pd.to_datetime(normalized["ds"], utc=False).dt.tz_localize(None).dt.floor("h")
+    normalized = normalized.sort_values("ds").drop_duplicates("ds", keep="last").set_index("ds")
+    expected_index = pd.DatetimeIndex(pd.to_datetime(expected_ds, utc=False)).tz_localize(None).floor("h")
+    normalized = normalized.reindex(expected_index)
+    for variable in SUPPORTED_HOURLY_VARIABLES:
+        if normalized[variable].isna().any():
+            normalized[variable] = normalized[variable].interpolate(method="linear", limit_direction="both")
+            normalized[variable] = normalized[variable].ffill().bfill()
+    normalized["point_name"] = point_name
+    if "weight" in normalized.columns:
+        normalized["weight"] = normalized["weight"].ffill().bfill()
+    return normalized.reset_index().rename(columns={"index": "ds"})
 
 
 def _cache_filename(*, point: WeatherPoint, expected_ds: pd.DatetimeIndex, weather_cfg: dict[str, object]) -> str:
@@ -150,9 +172,14 @@ def _fetch_json(url: str, *, request_fn: Callable[[str], bytes] | None) -> dict[
 def _validate_point_frame(frame: pd.DataFrame, *, expected_ds: pd.DatetimeIndex, point_name: str) -> None:
     if frame["ds"].duplicated().any():
         raise ValueError(f"Weather point {point_name!r} returned duplicate ds values.")
-    actual_ds = pd.Index(pd.to_datetime(frame["ds"], utc=False))
-    if len(actual_ds) != len(expected_ds) or not actual_ds.equals(pd.Index(expected_ds)):
-        raise ValueError(f"Weather point {point_name!r} does not align to the expected hourly ds range.")
+
+    actual_ds = pd.DatetimeIndex(pd.to_datetime(frame["ds"], utc=False)).tz_localize(None).floor("h")
+    if len(actual_ds) != len(expected_ds):
+        raise ValueError(
+            f"Weather point {point_name!r} returned {len(actual_ds)} rows but expected {len(expected_ds)}."
+        )
+    if not actual_ds.is_monotonic_increasing:
+        raise ValueError(f"Weather point {point_name!r} returned non-monotonic hourly ds values.")
     if frame[SUPPORTED_HOURLY_VARIABLES].isna().any().any():
         missing = frame[SUPPORTED_HOURLY_VARIABLES].isna().sum()
         raise ValueError(f"Weather point {point_name!r} contains missing values: {missing[missing > 0].to_dict()}")
