@@ -15,6 +15,7 @@ from pjm_forecast.model_io import (
     save_model_snapshot_bundle,
 )
 from pjm_forecast.models.base import ForecastModel
+from pjm_forecast.models.nhits import NHITSModel
 
 
 class StubSnapshotModel(ForecastModel):
@@ -100,3 +101,7 @@ def test_predict_with_snapshot_rejects_misaligned_prediction_output(tmp_path: Pa
 
     with pytest.raises(ValueError, match="must exactly match"):
         predict_with_snapshot(snapshot_dir, history_df=history_df, future_df=future_df)
+
+
+def test_model_snapshot_registry_supports_nhits_loader() -> None:
+    assert MODEL_LOADERS["nhits"] is NHITSModel

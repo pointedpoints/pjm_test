@@ -7,6 +7,7 @@ import pandas as pd
 
 from .models.base import ForecastModel
 from .models.epftoolbox_wrappers import DNNModel, LEARModel
+from .models.nhits import NHITSModel
 from .models.nbeatsx import NBEATSxModel
 from .models.seasonal_naive import SeasonalNaiveModel
 from .prediction_contract import normalize_model_prediction_output
@@ -21,6 +22,7 @@ MODEL_LOADERS: dict[str, type[ForecastModel]] = {
     "lear": LEARModel,
     "dnn": DNNModel,
     "nbeatsx": NBEATSxModel,
+    "nhits": NHITSModel,
 }
 
 
