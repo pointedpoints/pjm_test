@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from pjm_forecast.eu_ets_secondary_nhits import (
+    CarbonNHITSConfig,
+    build_nbeatsx_model,
+    build_nhits_model,
     make_regular_neuralforecast_frame,
     predict_carbon_split,
     training_frame_for_split,
@@ -117,6 +121,84 @@ def test_training_frame_for_test_uses_train_and_validation_only() -> None:
     assert test_train["actual_ds"].max() == pd.Timestamp("2024-01-15")
 
 
+def test_build_nhits_model_accepts_selected_hist_exog_columns() -> None:
+    class FakeNHITSModel:
+        def __init__(self, **kwargs: Any) -> None:
+            self.hist_exog_list = kwargs["hist_exog_list"]
+            self.futr_exog_list = kwargs["futr_exog_list"]
+
+    import pjm_forecast.eu_ets_secondary_nhits as module
+
+    original = module.NHITSModel
+    module.NHITSModel = FakeNHITSModel  # type: ignore[assignment]
+    try:
+        config = CarbonNHITSConfig(
+            hist_exog_columns=("last_auction_price_vwap", "power_da_de_lu_mean_lag1"),
+            futr_exog_columns=("dayofweek_sin",),
+        )
+
+        model = build_nhits_model(config)
+    finally:
+        module.NHITSModel = original
+
+    assert model.hist_exog_list == ["last_auction_price_vwap", "power_da_de_lu_mean_lag1"]
+    assert model.futr_exog_list == ["dayofweek_sin"]
+
+
+def test_build_nhits_model_passes_directional_loss_config() -> None:
+    class FakeNHITSModel:
+        def __init__(self, **kwargs: Any) -> None:
+            self.loss_name = kwargs["loss_name"]
+            self.direction_loss_weight = kwargs["direction_loss_weight"]
+            self.direction_loss_scale = kwargs["direction_loss_scale"]
+
+    import pjm_forecast.eu_ets_secondary_nhits as module
+
+    original = module.NHITSModel
+    module.NHITSModel = FakeNHITSModel  # type: ignore[assignment]
+    try:
+        config = CarbonNHITSConfig(
+            loss_name="directional_mae",
+            direction_loss_weight=0.25,
+            direction_loss_scale=2.0,
+        )
+
+        model = build_nhits_model(config)
+    finally:
+        module.NHITSModel = original
+
+    assert model.loss_name == "directional_mae"
+    assert model.direction_loss_weight == 0.25
+    assert model.direction_loss_scale == 2.0
+
+
+def test_build_nbeatsx_model_passes_directional_loss_config() -> None:
+    class FakeNBEATSxModel:
+        def __init__(self, **kwargs: Any) -> None:
+            self.loss_name = kwargs["loss_name"]
+            self.direction_loss_weight = kwargs["direction_loss_weight"]
+            self.direction_loss_scale = kwargs["direction_loss_scale"]
+
+    import pjm_forecast.eu_ets_secondary_nhits as module
+
+    original = module.NBEATSxModel
+    module.NBEATSxModel = FakeNBEATSxModel  # type: ignore[assignment]
+    try:
+        config = CarbonNHITSConfig(
+            model_family="nbeatsx",
+            loss_name="directional_mae",
+            direction_loss_weight=0.15,
+            direction_loss_scale=1.5,
+        )
+
+        model = build_nbeatsx_model(config)
+    finally:
+        module.NBEATSxModel = original
+
+    assert model.loss_name == "directional_mae"
+    assert model.direction_loss_weight == 0.15
+    assert model.direction_loss_scale == 1.5
+
 def test_predict_carbon_split_maps_model_dates_back_to_target_dates_and_horizons() -> None:
     regular = make_regular_neuralforecast_frame(_carbon_frame())
     model = EchoFutureModel()
@@ -136,6 +218,48 @@ def test_predict_carbon_split_maps_model_dates_back_to_target_dates_and_horizons
     assert predictions["target_ds"].tolist() == [pd.Timestamp("2024-01-12"), pd.Timestamp("2024-01-15")]
     assert predictions["ds"].tolist() == predictions["target_ds"].tolist()
     assert predictions["horizon"].tolist() == [1, 2]
+    assert predictions["origin_y"].tolist() == [56.0, 56.0]
     assert predictions["y"].tolist() == [57.0, 58.0]
     assert predictions["y_pred"].tolist() == [0.0, 1.0]
     assert predictions["train_rows"].eq(7).all()
+
+
+def test_predict_carbon_split_expands_quantile_rows() -> None:
+    class FakeQuantileModel:
+        h = 2
+        freq = "D"
+        hist_exog_list: list[str] = []
+        futr_exog_list: list[str] = []
+
+        def predict(self, history_df: pd.DataFrame, future_df: pd.DataFrame) -> pd.DataFrame:
+            del history_df
+            rows = []
+            for ds in future_df["ds"]:
+                for quantile, offset in [(0.1, -1.0), (0.5, 0.0), (0.9, 1.0)]:
+                    rows.append({"ds": ds, "quantile": quantile, "y_pred": 100.0 + offset})
+            return pd.DataFrame(rows)
+
+    frame = pd.DataFrame(
+        {
+            "unique_id": ["EUA"] * 5,
+            "actual_ds": pd.date_range("2024-01-01", periods=5, freq="D"),
+            "ds": pd.date_range("2000-01-01", periods=5, freq="D"),
+            "split": ["train", "test", "test", "test", "test"],
+            "y": [10.0, 11.0, 12.0, 13.0, 14.0],
+        }
+    )
+
+    predictions = predict_carbon_split(
+        FakeQuantileModel(),
+        frame,
+        split="test",
+        horizon=2,
+        model_name="fake_quantile",
+        seed=7,
+        max_origins=1,
+    )
+
+    assert len(predictions) == 6
+    assert predictions["horizon"].tolist() == [1, 1, 1, 2, 2, 2]
+    assert predictions["quantile"].tolist() == [0.1, 0.5, 0.9, 0.1, 0.5, 0.9]
+    assert predictions["y"].tolist() == [12.0, 12.0, 12.0, 13.0, 13.0, 13.0]

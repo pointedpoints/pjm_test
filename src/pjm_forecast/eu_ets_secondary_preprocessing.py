@@ -9,6 +9,7 @@ import pandas as pd
 
 
 UNIQUE_ID = "EU_ETS_EUA_SECONDARY_ICE_CLOSEST_DEC_PROXY"
+STOOQ_FUTURES_UNIQUE_ID = "EU_ETS_EUA_FUTURES_STOOQ_CK_F_CONTINUOUS"
 
 CALENDAR_COLUMNS = [
     "dayofweek_sin",
@@ -31,6 +32,21 @@ PRICE_HISTORY_COLUMNS = [
     "y_roll10_std_lag1",
     "y_roll20_mean_lag1",
     "y_roll20_std_lag1",
+]
+
+SECONDARY_MARKET_COLUMNS = [
+    "origin_open",
+    "origin_high",
+    "origin_low",
+    "origin_volume",
+    "origin_open_interest",
+    "origin_intraday_return",
+    "origin_high_low_range",
+    "origin_high_low_pct",
+    "origin_volume_log1p",
+    "origin_open_interest_log1p",
+    "origin_volume_return_1d",
+    "origin_open_interest_return_1d",
 ]
 
 HIST_EXOG_COLUMNS = [
@@ -86,6 +102,7 @@ def build_secondary_feature_panel(secondary: pd.DataFrame, auction_daily: pd.Dat
 
     _add_calendar_features(frame)
     _add_price_history_features(frame)
+    _add_secondary_market_features(frame)
     _add_realized_auction_state(frame)
     _add_future_auction_schedule(frame, horizon=horizon)
     for step in range(1, horizon + 1):
@@ -104,8 +121,9 @@ def build_supervised_h5_frame(panel: pd.DataFrame, *, horizon: int = 5, min_hist
         *target_columns,
         *CALENDAR_COLUMNS,
         *PRICE_HISTORY_COLUMNS,
+        *_available_columns(frame, SECONDARY_MARKET_COLUMNS),
         *HIST_EXOG_COLUMNS,
-        *[column for column in FUTR_EXOG_COLUMNS if column not in CALENDAR_COLUMNS],
+        *_available_columns(frame, [column for column in FUTR_EXOG_COLUMNS if column not in CALENDAR_COLUMNS]),
     ]
     frame["_row_number"] = np.arange(len(frame))
     ready = frame.loc[:, columns + ["_row_number"]].dropna().copy()
@@ -115,9 +133,57 @@ def build_supervised_h5_frame(panel: pd.DataFrame, *, horizon: int = 5, min_hist
 
 def build_neuralforecast_frame(panel: pd.DataFrame, *, horizon: int = 5) -> pd.DataFrame:
     frame = _fill_model_ready_values(panel.copy(), horizon=horizon)
-    columns = ["unique_id", "ds", "y", "split", *HIST_EXOG_COLUMNS, *FUTR_EXOG_COLUMNS]
+    columns = [
+        "unique_id",
+        "ds",
+        "y",
+        "split",
+        *_available_columns(frame, SECONDARY_MARKET_COLUMNS),
+        *HIST_EXOG_COLUMNS,
+        *_available_columns(frame, FUTR_EXOG_COLUMNS),
+    ]
     ready = frame.loc[:, columns].dropna().reset_index(drop=True)
     return ready
+
+
+def load_stooq_ck_f_target(path: Path | str) -> pd.DataFrame:
+    """Load the Stooq CK.F HTML-scraped OHLCV file as an after-close target frame."""
+    source_path = Path(path)
+    frame = pd.read_csv(source_path)
+    if "date" in frame.columns:
+        ds = pd.to_datetime(frame["date"], utc=False).dt.normalize()
+    elif "Date" in frame.columns:
+        ds = pd.to_datetime(frame["Date"], utc=False).dt.normalize()
+    else:
+        raise ValueError("Stooq CK.F input is missing date/Date column")
+
+    column_map = {
+        "open": ("open", "Open"),
+        "high": ("high", "High"),
+        "low": ("low", "Low"),
+        "close": ("close", "Close"),
+        "volume": ("volume", "Volume"),
+        "open_interest": ("open_interest", "OpenInterest"),
+        "change": ("change", "Change"),
+        "change_pct": ("change_pct", "ChangePct"),
+    }
+    output = pd.DataFrame({"unique_id": STOOQ_FUTURES_UNIQUE_ID, "ds": ds})
+    for canonical, candidates in column_map.items():
+        source_column = _first_optional_present(frame, list(candidates))
+        if source_column is not None:
+            series = frame[source_column].astype(str).str.replace(",", "", regex=False).str.replace("%", "", regex=False)
+            output[canonical] = pd.to_numeric(series, errors="coerce")
+            if canonical == "change_pct" and output[canonical].abs().max(skipna=True) > 1.0:
+                output[canonical] = output[canonical] / 100.0
+    _require_columns(output, ["ds", "close"], "Stooq CK.F target")
+    output["y"] = output["close"]
+    output["split"] = _assign_default_split(output["ds"])
+    output = output.sort_values("ds").reset_index(drop=True)
+    if output["ds"].duplicated().any():
+        raise ValueError("Stooq CK.F target contains duplicate ds values")
+    if output[["ds", "y", "open", "high", "low", "volume", "open_interest"]].isna().any().any():
+        raise ValueError("Stooq CK.F target contains missing OHLCV values")
+    return output
 
 
 def prepare_secondary_datasets(
@@ -168,6 +234,48 @@ def prepare_secondary_datasets(
     return outputs
 
 
+def prepare_stooq_futures_datasets(
+    *,
+    stooq_input: Path | str,
+    auction_daily_input: Path | str,
+    output_dir: Path | str,
+    horizon: int = 5,
+    min_history_rows: int = 20,
+) -> dict[str, Path]:
+    target = load_stooq_ck_f_target(stooq_input)
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    target_path = output_path / "eua_futures_stooq_ck_f_daily_target_2019_2026.csv"
+    target.to_csv(target_path, index=False)
+
+    outputs = prepare_secondary_datasets(
+        secondary_input=target_path,
+        auction_daily_input=auction_daily_input,
+        output_dir=output_path,
+        horizon=horizon,
+        min_history_rows=min_history_rows,
+    )
+    renamed = {
+        "target": target_path,
+        "feature_panel": output_path / "eua_futures_stooq_ck_f_auction_feature_panel_2019_2026.csv",
+        "supervised_h5_model_ready": output_path / "eua_futures_stooq_ck_f_auction_supervised_h5_model_ready_2019_2026.csv",
+        "neuralforecast_model_ready": output_path / "eua_futures_stooq_ck_f_neuralforecast_auction_exog_model_ready_2019_2026.csv",
+        "manifest": output_path / "eua_futures_stooq_ck_f_dataset_manifest_2019_2026.json",
+    }
+    for key, path in renamed.items():
+        if key == "target":
+            continue
+        outputs[key].replace(path)
+    manifest = json.loads(renamed["manifest"].read_text(encoding="utf-8"))
+    manifest["source_files"]["stooq_futures"] = str(Path(stooq_input))
+    manifest["protocol"]["target"] = "Stooq CK.F continuous EUA futures close"
+    manifest["protocol"]["forecast_origin"] = "day t after ICE EUA futures close"
+    manifest["protocol"]["same_day_ohlcv"] = "day-t OHLCV is allowed as historical information for t+1..t+5"
+    manifest["column_groups"]["secondary_market"] = SECONDARY_MARKET_COLUMNS
+    renamed["manifest"].write_text(json.dumps(manifest, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+    return renamed
+
+
 def _clean_secondary(secondary: pd.DataFrame) -> pd.DataFrame:
     required = ["ds", "y"]
     _require_columns(secondary, required, "secondary target")
@@ -186,8 +294,39 @@ def _clean_secondary(secondary: pd.DataFrame) -> pd.DataFrame:
     else:
         split = _assign_default_split(frame["ds"])
 
-    cleaned = pd.DataFrame({"unique_id": UNIQUE_ID, "ds": frame["ds"], "y": frame["y"].astype(float), "split": split})
+    if "unique_id" in frame.columns and frame["unique_id"].astype(str).eq(STOOQ_FUTURES_UNIQUE_ID).any():
+        unique_id = frame["unique_id"].astype(str)
+    else:
+        unique_id = UNIQUE_ID
+    cleaned = pd.DataFrame({"unique_id": unique_id, "ds": frame["ds"], "y": frame["y"].astype(float), "split": split})
+    for source, target in [
+        ("open", "origin_open"),
+        ("high", "origin_high"),
+        ("low", "origin_low"),
+        ("volume", "origin_volume"),
+        ("open_interest", "origin_open_interest"),
+    ]:
+        if source in frame.columns:
+            cleaned[target] = pd.to_numeric(frame[source], errors="coerce")
     return cleaned.sort_values("ds").reset_index(drop=True)
+
+
+def _add_secondary_market_features(frame: pd.DataFrame) -> None:
+    if not {"origin_open", "origin_high", "origin_low"} <= set(frame.columns):
+        return
+    frame["origin_intraday_return"] = frame["y"] / frame["origin_open"] - 1.0
+    frame["origin_high_low_range"] = frame["origin_high"] - frame["origin_low"]
+    frame["origin_high_low_pct"] = frame["origin_high_low_range"] / frame["y"].replace(0.0, np.nan)
+    if "origin_volume" in frame.columns:
+        frame["origin_volume_log1p"] = np.log1p(frame["origin_volume"].clip(lower=0.0))
+        frame["origin_volume_return_1d"] = _finite_pct_change(frame["origin_volume"])
+    if "origin_open_interest" in frame.columns:
+        frame["origin_open_interest_log1p"] = np.log1p(frame["origin_open_interest"].clip(lower=0.0))
+        frame["origin_open_interest_return_1d"] = _finite_pct_change(frame["origin_open_interest"])
+
+
+def _finite_pct_change(series: pd.Series) -> pd.Series:
+    return series.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan)
 
 
 def _clean_auction_daily(auction_daily: pd.DataFrame) -> pd.DataFrame:
@@ -314,9 +453,10 @@ def _fill_model_ready_values(frame: pd.DataFrame, *, horizon: int) -> pd.DataFra
 
 
 def _assign_default_split(ds: pd.Series) -> pd.Series:
-    split = pd.Series("test", index=ds.index, dtype=object)
+    split = pd.Series("gap", index=ds.index, dtype=object)
     split[ds <= pd.Timestamp("2023-12-18")] = "train"
     split[(ds >= pd.Timestamp("2024-01-02")) & (ds <= pd.Timestamp("2024-12-16"))] = "validation"
+    split[ds >= pd.Timestamp("2024-12-17")] = "test"
     return split
 
 
@@ -331,6 +471,17 @@ def _first_present(frame: pd.DataFrame, columns: list[str], description: str) ->
         if column in frame.columns:
             return column
     raise ValueError(f"{description} column not found; tried {columns}")
+
+
+def _first_optional_present(frame: pd.DataFrame, columns: list[str]) -> str | None:
+    for column in columns:
+        if column in frame.columns:
+            return column
+    return None
+
+
+def _available_columns(frame: pd.DataFrame, columns: list[str]) -> list[str]:
+    return [column for column in columns if column in frame.columns]
 
 
 def _manifest(

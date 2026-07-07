@@ -7,6 +7,11 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
+from pjm_forecast.eu_ets_forecast_protocol import (
+    horizon_safe_training_frame,
+    target_column_for_horizon,
+    target_ds_for_horizon,
+)
 from pjm_forecast.eu_ets_secondary_preprocessing import CALENDAR_COLUMNS, FUTR_EXOG_COLUMNS, HIST_EXOG_COLUMNS, PRICE_HISTORY_COLUMNS
 
 
@@ -178,11 +183,16 @@ def _evaluate_sklearn_model(
 ) -> pd.DataFrame:
     rows = []
     for row_index, row in frame[frame["split"] == split].iterrows():
-        train_frame = frame.iloc[:row_index].tail(train_window_rows)
-        if len(train_frame) < min_train_rows:
-            continue
         for horizon in range(1, 6):
-            target_column = f"y_h{horizon}"
+            target_column = target_column_for_horizon(horizon)
+            train_frame = horizon_safe_training_frame(
+                frame,
+                origin_index=int(row_index),
+                horizon=int(horizon),
+                train_window_rows=int(train_window_rows),
+            )
+            if len(train_frame) < min_train_rows:
+                continue
             train_ready = train_frame.dropna(subset=[target_column, *feature_columns])
             if len(train_ready) < min_train_rows:
                 continue
@@ -205,8 +215,7 @@ def _prediction_row(
     split: str,
     train_frame: pd.DataFrame,
 ) -> dict[str, object]:
-    target_index = row_index + horizon
-    target_ds = frame["ds"].iloc[target_index] if target_index < len(frame) else pd.NaT
+    target_ds = target_ds_for_horizon(frame, origin_index=int(row_index), horizon=int(horizon))
     return {
         "ds": row["ds"],
         "target_ds": target_ds,

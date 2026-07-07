@@ -92,6 +92,11 @@ def test_evaluate_secondary_baselines_returns_horizon_metrics_and_prior_train_wi
     )
     assert set(predictions["horizon"]) == {1, 2, 3, 4, 5}
     assert (predictions["train_end"] < predictions["ds"]).all()
+    trained = predictions[predictions["model"].str.startswith("ridge_")].copy()
+    assert (
+        pd.to_datetime(trained["train_end"]) + pd.to_timedelta(trained["horizon"].astype(int), unit="D")
+        <= pd.to_datetime(trained["ds"])
+    ).all()
     assert predictions["train_rows"].min() >= 20
     assert {"overall", "h1", "h2", "h3", "h4", "h5"} <= set(metrics["horizon"])
     assert {"mae", "rmse", "smape", "direction_accuracy"} <= set(metrics.columns)

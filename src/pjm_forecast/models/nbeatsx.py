@@ -11,6 +11,7 @@ import pandas as pd
 from pjm_forecast.prepared_data import default_nbeatsx_protected_exog_columns
 
 from .base import ForecastModel
+from .directional_losses import build_directional_mae_loss
 from .quantile_losses import WeightedHuberMQLoss, WeightedMQLoss
 
 
@@ -294,6 +295,8 @@ class NBEATSxModel(ForecastModel):
     exog_scaler: str = "identity"
     loss_name: str = "mae"
     loss_delta: float = 1.0
+    direction_loss_weight: float = 0.0
+    direction_loss_scale: float = 1.0
     quantiles: list[float] = field(default_factory=list)
     quantile_weights: list[float] = field(default_factory=list)
     quantile_deltas: list[float] = field(default_factory=list)
@@ -322,10 +325,14 @@ class NBEATSxModel(ForecastModel):
         if self.spike_radius < 0:
             raise ValueError("spike_radius must be >= 0.")
         self.loss_name = str(self.loss_name).lower()
-        if self.loss_name not in {"mae", "mqloss", "huber_mqloss"}:
+        if self.loss_name not in {"mae", "directional_mae", "mqloss", "huber_mqloss"}:
             raise ValueError(f"Unsupported loss_name: {self.loss_name}")
         if self.loss_delta <= 0.0:
             raise ValueError("loss_delta must be > 0.")
+        if self.direction_loss_weight < 0.0:
+            raise ValueError("direction_loss_weight must be >= 0.")
+        if self.direction_loss_scale <= 0.0:
+            raise ValueError("direction_loss_scale must be > 0.")
         if self.loss_name in {"mqloss", "huber_mqloss"}:
             if not self.quantiles:
                 raise ValueError("quantiles are required when loss_name is quantile-based.")
@@ -436,10 +443,15 @@ class NBEATSxModel(ForecastModel):
                     monotonicity_penalty=float(self.monotonicity_penalty),
                 )
             return HuberMQLoss(quantiles=list(self.quantiles), delta=float(self.loss_delta))
+        if self.loss_name == "directional_mae":
+            return build_directional_mae_loss(
+                direction_weight=float(self.direction_loss_weight),
+                direction_scale=float(self.direction_loss_scale),
+            )
         return MAE()
 
     def _build_valid_loss(self) -> Any | None:
-        if self.loss_name not in {"mqloss", "huber_mqloss"}:
+        if self.loss_name not in {"directional_mae", "mqloss", "huber_mqloss"}:
             return None
         return self._build_loss()
 
@@ -581,6 +593,8 @@ class NBEATSxModel(ForecastModel):
             "exog_scaler": self.exog_scaler,
             "loss_name": self.loss_name,
             "loss_delta": self.loss_delta,
+            "direction_loss_weight": self.direction_loss_weight,
+            "direction_loss_scale": self.direction_loss_scale,
             "quantiles": self.quantiles,
             "quantile_weights": self.quantile_weights,
             "quantile_deltas": self.quantile_deltas,
